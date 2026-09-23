@@ -351,20 +351,50 @@ export default function Landing() {
                   </div>
                 ) : (
                   <ul>
-                    {feed.map((a: any) => (
-                      <li key={a.id} className="ledger-row !border-b last:!border-0">
-                        <span className="figure text-xs text-[var(--ink3)] w-24 shrink-0">
-                          {new Date(a.createdAt).toLocaleDateString()}
-                        </span>
-                        <span className="flex-1 text-[15px] text-[var(--ink2)] truncate">
-                          <span className="figure text-[var(--ink3)]">{a.actor?.slice(0, 10)}…</span>{" "}
-                          settled a {a.oracle === "vision" ? "vision" : a.oracle === "geo" ? "geo" : a.oracle === "qr_sig" ? "signature" : a.oracle === "creator" ? "attested" : "protocol"} act
-                        </span>
-                        <span className="figure text-sm font-semibold text-[var(--gold)] shrink-0">
-                          +{fmt(a.amountNIM)} NIM
-                        </span>
-                      </li>
-                    ))}
+                    {feed.map((a: any) => {
+                      const isDrip = ["milestone", "referral", "checkin"].includes(a.type);
+                      let label = "settled an on-chain deed";
+                      if (a.type === "bounty_created" || a.type === "creator") {
+                        label = "funded an on-chain community bounty";
+                      } else if (a.type === "borrow_rent") {
+                        label = "funded rental request in escrow";
+                      } else if (a.type === "borrow_lock") {
+                        label = "locked collateral in smart escrow";
+                      } else if (a.type === "borrow_return") {
+                        label = "returned borrowed asset & settled escrow";
+                      } else if (a.type === "listing") {
+                        label = "published new equipment listing";
+                      } else if (a.type === "checkin") {
+                        label = "completed daily liveness check-in";
+                      } else if (a.type === "milestone") {
+                        label = `achieved ${a.proofJson?.milestone_id?.replace("ms_", "").replace(/_/g, " ") || "protocol"} milestone`;
+                      } else if (a.type === "referral") {
+                        label = "earned community referral reward";
+                      } else if (a.type === "settle") {
+                        label = "settled escrow & distributed funds";
+                      } else if (a.oracle === "vision") {
+                        label = "settled a vision AI challenge";
+                      } else if (a.oracle === "geo") {
+                        label = "settled a physical location challenge";
+                      } else if (a.oracle === "qr_sig") {
+                        label = "settled a cryptographic scan quest";
+                      }
+
+                      return (
+                        <li key={a.id} className="ledger-row !border-b last:!border-0">
+                          <span className="figure text-xs text-[var(--ink3)] w-24 shrink-0">
+                            {new Date(a.createdAt).toLocaleDateString()}
+                          </span>
+                          <span className="flex-1 text-[15px] text-[var(--ink2)] truncate">
+                            <span className="figure text-[var(--ink3)]">{a.actor?.slice(0, 10)}…</span>{" "}
+                            {label}
+                          </span>
+                          <span className={`figure text-sm font-semibold shrink-0 ${isDrip ? "text-[var(--gold)]" : "text-[var(--ink)]"}`}>
+                            {isDrip ? "+" : ""}{fmt(a.amountNIM)} NIM
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </Plate>

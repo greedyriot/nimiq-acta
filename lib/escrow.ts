@@ -29,7 +29,7 @@ export type EscrowState = "locked" | "settling" | "released" | "cancelled" | "di
 export type ListingState = "open" | "settling" | "complete" | "cancelled" | "closed";
 export type ActType =
   | "borrow_lock" | "borrow_return" | "bounty" | "checkin" | "scanquest"
-  | "creator" | "milestone" | "referral";
+  | "creator" | "milestone" | "referral" | "bounty_created" | "borrow_rent" | "listing" | "settle";
 
 export type Listing = {
   id: string;

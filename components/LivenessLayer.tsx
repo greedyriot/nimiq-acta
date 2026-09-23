@@ -1,4 +1,4 @@
-import { ZapIcon, TrendingUpIcon, TargetIcon, UserCheck, CheckCircle2 } from "lucide-react";
+import { ZapIcon, TrendingUpIcon, TargetIcon, UserCheck, CheckCircle2, ShieldCheck, Lock, Sparkles, Tag, Users, CalendarCheck } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { InfoTooltip } from "./Tooltip";
 import { explorerTxUrl } from "@/lib/escrow";
@@ -72,16 +72,60 @@ export function ActivityFeed({ data, onView }: { data: any[]; onView?: (address:
             let color = "text-[var(--verdigris)]";
             let bg = "bg-[var(--verdigris)]/10";
             let desc = `Completed ${act.type} challenge`;
+            let isDrip = false;
 
             if (act.type === "milestone") {
               Icon = ZapIcon;
               color = "text-[var(--gold)]";
               bg = "bg-[var(--gold)]/10";
-              desc = `Earned ${act.proofJson?.milestone_id?.replace("ms_", "").replace("_", " ")} milestone`;
+              desc = `Earned ${act.proofJson?.milestone_id?.replace("ms_", "").replace(/_/g, " ") || "achievement"} milestone`;
+              isDrip = true;
+            } else if (act.type === "checkin") {
+              Icon = CalendarCheck;
+              color = "text-[var(--verdigris)]";
+              bg = "bg-[var(--verdigris)]/10";
+              desc = "Daily proof-of-liveness check-in";
+              isDrip = true;
+            } else if (act.type === "referral") {
+              Icon = Users;
+              color = "text-[var(--gold)]";
+              bg = "bg-[var(--gold)]/10";
+              desc = "Earned community referral reward";
+              isDrip = true;
+            } else if (act.type === "bounty_created" || act.type === "creator") {
+              Icon = Sparkles;
+              color = "text-[var(--gold)]";
+              bg = "bg-[var(--gold)]/10";
+              desc = "Funded on-chain community bounty";
+            } else if (act.type === "borrow_rent") {
+              Icon = Lock;
+              color = "text-[var(--gold)]";
+              bg = "bg-[var(--gold)]/10";
+              desc = "Funded rental request in escrow";
+            } else if (act.type === "borrow_lock") {
+              Icon = Lock;
+              color = "text-[var(--sky)]";
+              bg = "bg-[var(--sky)]/10";
+              desc = "Locked collateral in smart escrow";
+            } else if (act.type === "borrow_return") {
+              Icon = CheckCircle2;
+              color = "text-[var(--verdigris)]";
+              bg = "bg-[var(--verdigris)]/10";
+              desc = "Returned borrowed asset & settled";
+            } else if (act.type === "listing") {
+              Icon = Tag;
+              color = "text-[var(--sky)]";
+              bg = "bg-[var(--sky)]/10";
+              desc = "Published new lending listing";
+            } else if (act.type === "settle") {
+              Icon = ShieldCheck;
+              color = "text-[var(--verdigris)]";
+              bg = "bg-[var(--verdigris)]/10";
+              desc = "Escrow settled & funds distributed";
             } else if (act.oracle === "geo") {
               desc = "Verified location physically";
             } else if (act.oracle === "vision") {
-              desc = `AI verified: ${act.proofJson?.verdict?.reason || "Success"}`;
+              desc = `AI verified: ${act.proofJson?.verdict?.reason || "Task confirmed"}`;
             } else if (act.oracle === "qr_sig") {
               desc = "Scanned quest token in the real world";
             } else if (act.oracle === "creator") {
@@ -99,14 +143,16 @@ export function ActivityFeed({ data, onView }: { data: any[]; onView?: (address:
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <button onClick={() => onView?.(act.actor)} className="font-mono text-[10px] text-[var(--sky)] hover:underline truncate max-w-[100px]">{act.actor.substring(0, 8)}…</button>
+                      <button onClick={() => onView?.(act.actor)} className="font-mono text-[10px] text-[var(--sky)] hover:underline truncate max-w-[100px]">{act.actor?.substring(0, 8)}…</button>
                       <time className="text-[8.5px] text-[var(--ink3)]">{formatDistanceToNow(act.createdAt, { addSuffix: true })}</time>
                     </div>
                     <p className="text-[10px] text-[var(--ink2)] truncate max-w-[180px]">{desc}</p>
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <p className="text-[10px] font-bold text-[var(--gold)]">+{act.amountNIM} NIM</p>
+                  <p className={`text-[10px] font-bold ${isDrip ? "text-[var(--gold)]" : "text-[var(--ink)]"}`}>
+                    {isDrip ? "+" : ""}{act.amountNIM} NIM
+                  </p>
                   {act.txHash && <a href={explorerTxUrl(act.txHash)} target="_blank" className="text-[8px] text-[var(--sky)] hover:underline">Tx</a>}
                 </div>
               </div>

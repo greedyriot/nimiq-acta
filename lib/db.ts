@@ -326,12 +326,23 @@ export async function insertAct(act: Act) {
   const sql = getSql();
   if (!sql) {
     memActs.unshift(act);
-    const u = memUsers.get(act.actorAddress);
-    if (u) {
-      u.itemsCompleted += 1;
-      u.totalVolumeNIM += act.amountNIM;
-      u.trustScore = Math.min(100, u.trustScore + 5);
+    const cleanAddr = act.actorAddress.replace(/\s+/g, "").toUpperCase();
+    let u = Array.from(memUsers.values()).find(
+      (user) => user.address.replace(/\s+/g, "").toUpperCase() === cleanAddr
+    );
+    if (!u) {
+      u = {
+        address: act.actorAddress,
+        trustScore: 10,
+        itemsCompleted: 0,
+        totalVolumeNIM: 0,
+        joinedAt: Date.now(),
+      };
+      memUsers.set(act.actorAddress, u);
     }
+    u.itemsCompleted += 1;
+    u.totalVolumeNIM += act.amountNIM;
+    u.trustScore = Math.min(100, Math.round(u.trustScore + Math.max(3, Math.min(15, act.amountNIM * 0.5))));
     return;
   }
   await sql`
@@ -575,12 +586,32 @@ export async function cancelEscrow(id: string): Promise<boolean> {
 }
 
 export function getMemMe(address: string) {
-  const u = memUsers.get(address) || { address, trustScore: 0, totalVolumeNIM: 0, itemsCompleted: 0, joinedAt: Date.now() };
-  const inProgress = memEscrows.filter(e => (e.state === 'locked' || (e.state as string) === 'expired') && (e.borrower === address || e.completer === address));
-  const settled = memEscrows.filter(e => e.state === 'released' && (e.borrower === address || e.completer === address));
-  const refunded = memEscrows.filter(e => (e.state as string) === 'cancelled' && (e.borrower === address || e.completer === address));
-  const myListings = memListings.filter(l => l.owner === address);
-  const myActs = memActs.filter(a => a.actorAddress === address);
+  const norm = (a?: string) => String(a || "").replace(/\s+/g, "").toUpperCase();
+  const clean = norm(address);
+  const u = Array.from(memUsers.values()).find((x) => norm(x.address) === clean) || {
+    address,
+    trustScore: 0,
+    totalVolumeNIM: 0,
+    itemsCompleted: 0,
+    joinedAt: Date.now(),
+  };
+  const inProgress = memEscrows.filter(
+    (e) =>
+      (e.state === "locked" || (e.state as string) === "expired") &&
+      (norm(e.borrower) === clean || norm(e.completer) === clean || norm(e.owner) === clean)
+  );
+  const settled = memEscrows.filter(
+    (e) =>
+      e.state === "released" &&
+      (norm(e.borrower) === clean || norm(e.completer) === clean || norm(e.owner) === clean)
+  );
+  const refunded = memEscrows.filter(
+    (e) =>
+      (e.state as string) === "cancelled" &&
+      (norm(e.borrower) === clean || norm(e.completer) === clean || norm(e.owner) === clean)
+  );
+  const myListings = memListings.filter((l) => norm(l.owner) === clean);
+  const myActs = memActs.filter((a) => norm(a.actorAddress) === clean);
 
   const day = 24 * 3600 * 1000;
   const now = Date.now();

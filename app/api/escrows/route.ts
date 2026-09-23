@@ -98,6 +98,34 @@ async function maybeReconcileListings() {
 
       await insertListing(listing);
       existingHashes.add(cleanHash);
+
+      try {
+        const { insertAct } = await import("@/lib/db");
+        const { computeAndUpdateTrustScore } = await import("@/lib/trust");
+        const { checkAndAwardMilestone, awardRecurring } = await import("@/lib/milestones");
+        const txTime = (tx.timestamp && tx.timestamp < 100_000_000_000 ? tx.timestamp * 1000 : tx.timestamp) || Date.now();
+
+        await insertAct({
+          id: newId("act"),
+          actorAddress: from,
+          type: kind === "bounty" ? "bounty_created" : "borrow_rent",
+          oracle: "system",
+          listingId: listing.id,
+          amountNIM: valueNIM,
+          feeNIM: 0,
+          txHashIn: cleanHash,
+          createdAt: txTime,
+          settledAt: txTime,
+        });
+        await computeAndUpdateTrustScore(from);
+        if (kind === "bounty") {
+          checkAndAwardMilestone(from, "FIRST_BOUNTY").catch(() => {});
+        }
+        checkAndAwardMilestone(from, "FIRST_LISTING").catch(() => {});
+        awardRecurring(from, "listing").catch(() => {});
+      } catch (err) {
+        console.warn("Act reconciliation error (non-blocking):", err);
+      }
     }
   } catch (err) {
     console.warn("Reconcile inbound vault listings error (non-blocking):", err);
@@ -210,6 +238,7 @@ export async function POST(req: Request) {
     }
 
     const { insertAct } = await import("@/lib/db");
+    const { computeAndUpdateTrustScore } = await import("@/lib/trust");
     await insertAct({
       id: newId("act"),
       actorAddress: address,
@@ -223,6 +252,7 @@ export async function POST(req: Request) {
       createdAt: Date.now(),
       idempotencyKey: idemKey,
     });
+    computeAndUpdateTrustScore(address).catch(() => {});
     checkAndAwardMilestone(address, "FIRST_LOCKED").catch(() => {});
     awardRecurring(address, "lock").catch(() => {});
     if (sql) {
@@ -271,12 +301,36 @@ export async function POST(req: Request) {
             proof.error.includes("propagating") ||
             proof.error.includes("not confirmed on-chain yet");
           if (isPropagating) {
-            // Still in-flight on Nimiq: save listing so funds are tracked and not lost
+            // Still in-flight on Nimiq: save listing and act so funds are tracked and not lost
             await insertListing({ ...listing, txHash: data.txHash });
+            const actType: import("@/lib/escrow").ActType = listing.kind.startsWith("bounty")
+              ? "bounty_created"
+              : "borrow_rent";
+            const { insertAct } = await import("@/lib/db");
+            const { computeAndUpdateTrustScore } = await import("@/lib/trust");
+            await insertAct({
+              id: newId("act"),
+              actorAddress: address,
+              type: actType,
+              oracle: "system",
+              listingId: listing.id,
+              amountNIM: listing.collateralNIM,
+              feeNIM: 0,
+              txHashIn: data.txHash,
+              createdAt: Date.now(),
+              idempotencyKey: idemKey,
+            });
+            computeAndUpdateTrustScore(address).catch(() => {});
+            if (listing.kind.startsWith("bounty")) {
+              checkAndAwardMilestone(address, "FIRST_BOUNTY").catch(() => {});
+            }
+            checkAndAwardMilestone(address, "FIRST_LISTING").catch(() => {});
+            awardRecurring(address, "listing").catch(() => {});
+
             return NextResponse.json({
               ok: true,
               status: "confirming",
-              message: "Deposit is confirming on the Nimiq network. Listing registered.",
+              message: "Deposit is confirming on the Nimiq network. Listing registered. Please refresh in a moment if it does not appear immediately.",
               listing,
             });
           }
@@ -305,25 +359,34 @@ export async function POST(req: Request) {
       `;
     }
 
-    if (listing.kind.startsWith("bounty") && data.txHash) {
-      const { insertAct } = await import("@/lib/db");
-      await insertAct({
-        id: newId("act"),
-        actorAddress: address,
-        type: "creator",
-        oracle: "system",
-        listingId: listing.id,
-        amountNIM: listing.collateralNIM,
-        feeNIM: 0,
-        txHashIn: data.txHash,
-        createdAt: Date.now(),
-        idempotencyKey: idemKey,
-      });
+    const actType: import("@/lib/escrow").ActType = listing.kind.startsWith("bounty")
+      ? "bounty_created"
+      : isBorrowRent
+      ? "borrow_rent"
+      : "listing";
+
+    const { insertAct } = await import("@/lib/db");
+    const { computeAndUpdateTrustScore } = await import("@/lib/trust");
+    await insertAct({
+      id: newId("act"),
+      actorAddress: address,
+      type: actType,
+      oracle: "system",
+      listingId: listing.id,
+      amountNIM: listing.collateralNIM,
+      feeNIM: 0,
+      txHashIn: data.txHash || undefined,
+      createdAt: Date.now(),
+      idempotencyKey: idemKey,
+    });
+    computeAndUpdateTrustScore(address).catch(() => {});
+
+    if (listing.kind.startsWith("bounty")) {
       checkAndAwardMilestone(address, "FIRST_BOUNTY").catch(() => {});
     }
     checkAndAwardMilestone(address, "FIRST_LISTING").catch(() => {});
     awardRecurring(address, "listing").catch(() => {});
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, message: "Listing registered and tracked." });
   }
 
   return NextResponse.json({ error: "bad payload" }, { status: 400 });

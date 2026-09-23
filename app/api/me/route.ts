@@ -17,6 +17,7 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const address = (await getSessionAddress()) || url.searchParams.get("address");
   if (!address) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const cleanAddr = address.replace(/\s+/g, "").toUpperCase();
   const sql = getSql();
   if (!sql) {
     const { getMemMe } = await import("@/lib/db");
@@ -25,11 +26,11 @@ export async function GET(req: Request) {
   const now = Date.now();
 
   const [users, escrows, listings, acts, subs] = await Promise.all([
-    sql`SELECT trust_score, joined_at FROM users WHERE address = ${address} LIMIT 1`,
-    sql`SELECT * FROM escrows WHERE borrower = ${address} OR owner = ${address} OR completer = ${address} ORDER BY created_at DESC LIMIT 100`,
-    sql`SELECT * FROM listings WHERE owner = ${address} ORDER BY created_at DESC LIMIT 100`,
-    sql`SELECT * FROM acts WHERE actor_address = ${address} ORDER BY created_at DESC LIMIT 100`,
-    sql`SELECT s.id, s.listing_id, s.completer, s.created_at, l.title FROM venture_submissions s JOIN listings l ON l.id = s.listing_id WHERE l.owner = ${address} AND s.status = 'pending'`,
+    sql`SELECT trust_score, joined_at FROM users WHERE REPLACE(UPPER(address), ' ', '') = ${cleanAddr} LIMIT 1`,
+    sql`SELECT * FROM escrows WHERE REPLACE(UPPER(borrower), ' ', '') = ${cleanAddr} OR REPLACE(UPPER(owner), ' ', '') = ${cleanAddr} OR REPLACE(UPPER(completer), ' ', '') = ${cleanAddr} ORDER BY created_at DESC LIMIT 100`,
+    sql`SELECT * FROM listings WHERE REPLACE(UPPER(owner), ' ', '') = ${cleanAddr} ORDER BY created_at DESC LIMIT 100`,
+    sql`SELECT * FROM acts WHERE REPLACE(UPPER(actor_address), ' ', '') = ${cleanAddr} ORDER BY created_at DESC LIMIT 100`,
+    sql`SELECT s.id, s.listing_id, s.completer, s.created_at, l.title FROM venture_submissions s JOIN listings l ON l.id = s.listing_id WHERE REPLACE(UPPER(l.owner), ' ', '') = ${cleanAddr} AND s.status = 'pending'`,
   ]);
 
   const u = (users[0] ?? {}) as Record<string, unknown>;
@@ -37,18 +38,22 @@ export async function GET(req: Request) {
   const ls = listings as unknown as Record<string, unknown>[];
   const ac = acts as unknown as Record<string, unknown>[];
 
-  const escrowRow = (e: Record<string, unknown>) => ({
-    id: e.id as string,
-    listingId: e.listing_id ?? e.listingId,
-    state: e.state,
-    progress: (e.progress as string) ?? "awaiting_proof",
-    amountNIM: num(e, "amount_nim", "amountNIM"),
-    role: e.borrower === address ? "borrower" : e.completer === address ? "completer" : "counterparty",
-    createdAt: Number(e.created_at ?? now),
-    deadlineAt: e.deadline_at ? Number(e.deadline_at) : null,
-    txIn: e.tx_hash_in ?? e.txHash ?? null,
-    txOut: e.tx_hash_out ?? null,
-  });
+  const escrowRow = (e: Record<string, unknown>) => {
+    const borrowerClean = String(e.borrower || "").replace(/\s+/g, "").toUpperCase();
+    const completerClean = String(e.completer || "").replace(/\s+/g, "").toUpperCase();
+    return {
+      id: e.id as string,
+      listingId: e.listing_id ?? e.listingId,
+      state: e.state,
+      progress: (e.progress as string) ?? "awaiting_proof",
+      amountNIM: num(e, "amount_nim", "amountNIM"),
+      role: borrowerClean === cleanAddr ? "borrower" : completerClean === cleanAddr ? "completer" : "counterparty",
+      createdAt: Number(e.created_at ?? now),
+      deadlineAt: e.deadline_at ? Number(e.deadline_at) : null,
+      txIn: e.tx_hash_in ?? e.txHash ?? null,
+      txOut: e.tx_hash_out ?? null,
+    };
+  };
 
   const inProgress = es.filter((e) => e.state === "locked" || e.state === "expired").map(escrowRow);
   const settled = es.filter((e) => e.state === "released").map(escrowRow);
@@ -77,17 +82,25 @@ export async function GET(req: Request) {
     };
   });
 
+  let trustScore = num(u, "trust_score", "trustScore");
+  if (!u.trust_score && ac.length > 0) {
+    try {
+      const { computeAndUpdateTrustScore } = await import("@/lib/trust");
+      trustScore = await computeAndUpdateTrustScore(address);
+    } catch {}
+  }
+
   return NextResponse.json({
     address,
-    trustScore: num(u, "trust_score", "trustScore"),
+    trustScore,
     joinedAt: u.joined_at ? Number(u.joined_at) : null,
     streak: { current: week.filter((d) => d.settled > 0).length, week },
     escrows: { inProgress, awaitingMe: subs as unknown[], settled, refunded },
     listings: { active: myActive, expired: myExpired, past: myPast },
-    acts: ac.slice(0, 20).map((a) => ({
+    acts: ac.slice(0, 30).map((a) => ({
       id: a.id, type: a.type, oracle: a.oracle,
       amountNIM: num(a, "amount_nim", "amountNIM"),
-      txHash: a.tx_hash_out ?? a.txHash ?? null,
+      txHash: a.tx_hash_out ?? a.tx_hash_in ?? a.txHash ?? null,
       createdAt: Number(a.created_at),
     })),
     totals: {
