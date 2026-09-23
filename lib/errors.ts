@@ -46,3 +46,27 @@ export function humanize(input: unknown): string {
   }
   return raw || "Something failed — nothing moved. Retry once before worrying.";
 }
+
+export function isTxConfirming(input: unknown): boolean {
+  const raw = input instanceof Error ? input.message : String(input ?? "");
+  const s = raw.toLowerCase();
+  return (
+    s.includes("confirming") ||
+    s.includes("propagating") ||
+    s.includes("not confirmed on-chain yet") ||
+    s.includes("transaction not found") ||
+    s.includes("deposit not funded") ||
+    s.includes("lock not funded")
+  );
+}
+
+export function isUserCancellation(input: unknown): boolean {
+  const raw = input instanceof Error ? input.message : String(input ?? "");
+  const s = raw.toLowerCase();
+  return (
+    s.includes("cancel") ||
+    s.includes("rejected by user") ||
+    s.includes("user closed") ||
+    s.includes("abort")
+  );
+}

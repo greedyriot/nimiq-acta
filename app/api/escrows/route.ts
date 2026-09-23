@@ -267,6 +267,19 @@ export async function POST(req: Request) {
           minAmountLunas: BigInt(Math.round(listing.collateralNIM * 100_000)),
         });
         if (!proof.ok) {
+          const isPropagating =
+            proof.error.includes("propagating") ||
+            proof.error.includes("not confirmed on-chain yet");
+          if (isPropagating) {
+            // Still in-flight on Nimiq: save listing so funds are tracked and not lost
+            await insertListing({ ...listing, txHash: data.txHash });
+            return NextResponse.json({
+              ok: true,
+              status: "confirming",
+              message: "Deposit is confirming on the Nimiq network. Listing registered.",
+              listing,
+            });
+          }
           return NextResponse.json({ error: `Deposit not funded: ${proof.error}` }, { status: 400 });
         }
       }

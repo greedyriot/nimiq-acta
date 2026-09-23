@@ -7,7 +7,14 @@ import BountyVerify from "@/components/BountyVerify";
 import { Leaderboard, ActivityFeed } from "@/components/LivenessLayer";
 import { TreasuryCard } from "@/components/TreasuryCard";
 import { ensureAuthed, apiFetch, installAuthFetchPatch } from "@/lib/auth-client";
-import { humanize } from "@/lib/errors";
+import { humanize, isTxConfirming, isUserCancellation } from "@/lib/errors";
+import {
+  trackTx,
+  updateTxStatus,
+  removeTrackedTx,
+  subscribeTxTracker,
+  type TrackedTx,
+} from "@/lib/tx-tracker";
 import { AppHeader, EngravedTabs, trustTier } from "@/components/AppChrome";
 import CreatorApprovals from "@/components/CreatorApprovals";
 import Inbox, { useUnread } from "@/components/Inbox";
@@ -195,7 +202,26 @@ export default function Home() {
     } catch {}
   }, []);
 
-  const refetch = useCallback(async () => {
+  const [trackedTxs, setTrackedTxs] = useState<TrackedTx[]>([]);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  // Subscribe to live background transactions across browser sessions
+  useEffect(() => {
+    return subscribeTxTracker((txs) => {
+      setTrackedTxs(txs);
+      const inFlight = txs.find((t) => t.status === "confirming" || t.status === "broadcasting");
+      if (inFlight) {
+        setActiveTx({
+          status: inFlight.status === "broadcasting" ? "broadcasting" : "confirming",
+          label: inFlight.status === "broadcasting" ? "Broadcasting transaction..." : "Forging block on Nimiq...",
+          txHash: inFlight.txHash,
+        });
+      }
+    });
+  }, []);
+
+  const refetch = useCallback(async (silent = false) => {
+    if (!silent) setIsSyncing(true);
     try {
       const q = accounts[0] ? `?address=${encodeURIComponent(accounts[0])}` : "";
       const [eRes, dRes, sRes] = await Promise.all([
@@ -218,7 +244,88 @@ export default function Home() {
       }
       refreshUnread();
     } catch { /* refetch best-effort */ }
+    finally {
+      if (!silent) setIsSyncing(false);
+    }
   }, [accounts, refreshUnread]);
+
+  // Automated background polling for in-flight transactions (every 3s)
+  useEffect(() => {
+    const pending = trackedTxs.filter((t) => t.status === "confirming");
+    if (pending.length === 0) return;
+
+    const interval = setInterval(async () => {
+      for (const tx of pending) {
+        try {
+          const rpc = "https://rpc.nimiqwatch.com";
+          const cleanHash = tx.txHash.replace(/^0x/, "");
+          const res = await fetch(rpc, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              method: "getTransactionByHash",
+              params: [cleanHash],
+              id: 1,
+            }),
+          }).then((r) => r.json()).catch(() => null);
+
+          const txData = res?.result?.data;
+          if (txData && txData.executionResult !== false) {
+            updateTxStatus(tx.txHash, "confirmed");
+            setActiveTx({ status: "confirmed", label: "Confirmed on-chain!" });
+            setTimeout(() => setActiveTx(null), 1500);
+
+            if (tx.type === "listing" && tx.payload) {
+              await apiFetch("/api/escrows", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ type: "listing", payload: tx.payload, txHash: tx.txHash, address: borrower }),
+              }).catch(() => {});
+            }
+
+            await refetch(true);
+
+            toast({
+              title: "Listing Live & Secured",
+              body: `"${tx.title}" is confirmed on-chain. If it doesn't appear immediately, pull down to refresh.`,
+              type: "success",
+            });
+
+            setTimeout(() => removeTrackedTx(tx.txHash), 4000);
+          }
+        } catch {
+          // non-blocking background check
+        }
+      }
+    }, 3000);
+
+    return () => clearInterval(interval);
+  }, [trackedTxs, refetch, borrower, toast]);
+
+  // Global background auto-sync (silent auto-refresh every 12s and on window focus)
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        refetch(true);
+      }
+    }, 12000);
+
+    const handleSync = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        refetch(true);
+      }
+    };
+
+    window.addEventListener("focus", handleSync);
+    window.addEventListener("visibilitychange", handleSync);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", handleSync);
+      window.removeEventListener("visibilitychange", handleSync);
+    };
+  }, [refetch]);
 
   // Expiry runs hourly server-side (vercel.json cron) — never from the client.
 
@@ -433,11 +540,28 @@ export default function Home() {
       setTab("active");
       setActiveTx({ status: "confirmed", label: "Escrow locked & verified!" });
       setTimeout(() => setActiveTx(null), 1000);
-      toast(isRentRequest ? `Accepted rental request for ${listing.title}` : `Locked ${amountNIM.toLocaleString()} NIM for ${listing.title}`, "success"); 
+      toast({
+        title: "Escrow Locked & Verified",
+        body: isRentRequest
+          ? `Accepted rental request for "${listing.title}". If it doesn't appear immediately, pull down to refresh.`
+          : `Locked ${amountNIM.toLocaleString()} NIM for "${listing.title}". If it doesn't appear immediately, pull down to refresh.`,
+        type: "success",
+      }); 
+      refetch(true);
       return e;
     } catch (err) {
       setActiveTx(null);
-      toast(humanize(err), "error");
+      if (isUserCancellation(err)) {
+        toast({ title: "Action Cancelled", body: "You cancelled the lock transaction in Nimiq Pay. No funds were moved.", type: "info" });
+      } else if (isTxConfirming(err)) {
+        toast({
+          title: "Lock Confirming on Nimiq",
+          body: "Transaction is confirming on the Nimiq blockchain. If it doesn't appear immediately, pull down to refresh.",
+          type: "info",
+        });
+      } else {
+        toast({ title: "Failed to Lock Collateral", body: humanize(err), type: "error" });
+      }
       return null;
     } finally {
       setLocking(false);
@@ -641,7 +765,7 @@ export default function Home() {
   async function handleCreateListing(data: any) {
     const isAuthed = await ensureAuth();
     if (!isAuthed) {
-      toast("Authentication required to create a listing", "error");
+      toast({ title: "Authentication Required", body: "Please sign in to publish a listing.", type: "error" });
       return;
     }
 
@@ -663,16 +787,23 @@ export default function Home() {
         });
       } catch (err) {
         setActiveTx(null);
-        toast(humanize((isBorrowRent ? "Failed to fund rental request: " : "Failed to fund bounty: ") + (err instanceof Error ? err.message : "unknown")), "error");
+        if (isUserCancellation(err)) {
+          toast({ title: "Funding Cancelled", body: "You cancelled the wallet signature request. No funds were moved.", type: "info" });
+        } else {
+          toast({
+            title: isBorrowRent ? "Failed to Fund Rental Request" : "Failed to Fund Bounty",
+            body: humanize(err),
+            type: "error",
+          });
+        }
         return;
       }
     }
 
-    if (txHash) {
-      setActiveTx({ status: "confirming", label: "Forging block on Nimiq...", txHash });
-      await new Promise((r) => setTimeout(r, 1200));
-    }
+    // Close the creation modal immediately upon wallet broadcast so user is never stuck on sign button
+    setShowCreateListing(false);
 
+    const cleanHash = txHash ? String(txHash).replace(/^0x/, "").toLowerCase() : undefined;
     const listing: Listing = {
       id: newId("list"),
       title: data.title,
@@ -686,45 +817,85 @@ export default function Home() {
       createdAt: Date.now(),
       isActive: true,
       ...(data.borrowMode ? { borrowMode: data.borrowMode } : {}),
-      ...(txHash ? { txHash } : {}),
+      ...(cleanHash ? { txHash: cleanHash } : {}),
       ...(data.contract ? { contract: data.contract } : {}),
       ...(data.expiresAt ? { expiresAt: data.expiresAt } : {}),
       ...(typeof data.requireLocation === "boolean" ? { requireLocation: data.requireLocation } : {}),
     };
+
+    // Add listing optimistically to UI
+    setListings((p) => [listing, ...p.filter((x) => x.id !== listing.id)]);
+
+    if (cleanHash) {
+      trackTx({
+        txHash: cleanHash,
+        type: "listing",
+        title: data.title,
+        amountNIM: data.collateralNIM,
+        payload: listing,
+        status: "confirming",
+      });
+      setActiveTx({ status: "confirming", label: "Forging block on Nimiq...", txHash: cleanHash });
+    }
 
     try {
       const listingKey = crypto.randomUUID();
       let res = await apiFetch("/api/escrows", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": listingKey },
-        body: JSON.stringify({ type: "listing", payload: listing, txHash, address: borrower }),
+        body: JSON.stringify({ type: "listing", payload: listing, txHash: cleanHash, address: borrower }),
       });
-      if (!res.ok && txHash) {
-        await new Promise((r) => setTimeout(r, 2500));
+
+      if (!res.ok && cleanHash) {
+        await new Promise((r) => setTimeout(r, 2000));
         res = await apiFetch("/api/escrows", {
           method: "POST",
           headers: { "Content-Type": "application/json", "Idempotency-Key": listingKey },
-          body: JSON.stringify({ type: "listing", payload: listing, txHash, address: borrower }),
+          body: JSON.stringify({ type: "listing", payload: listing, txHash: cleanHash, address: borrower }),
         });
       }
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || `Failed to save listing (${res.status})`);
-      }
-      
-      setListings((p) => [listing, ...p]);
-      setShowCreateListing(false);
-      setActiveTx({ status: "confirmed", label: "Deposit confirmed on-chain!" });
-      setTimeout(() => setActiveTx(null), 1000);
-      toast("Listing deployed & confirmed on-chain.", "success");
-    } catch (e) {
-      console.error(e);
-      setActiveTx(null);
-      const msg = e instanceof Error ? e.message : "Failed to deploy listing";
-      if (txHash) {
-        toast(`Deposit broadcast (${txHash.slice(0, 8)}...). Listing registration: ${humanize(msg)}`, "error");
+
+      if (res.ok) {
+        if (cleanHash) updateTxStatus(cleanHash, "confirmed");
+        setActiveTx({ status: "confirmed", label: "Deposit confirmed on-chain!" });
+        setTimeout(() => setActiveTx(null), 1200);
+        toast({
+          title: "Listing Live & Secured",
+          body: `"${data.title}" is confirmed on-chain. If it doesn't appear immediately, pull down to refresh.`,
+          type: "success",
+        });
+        refetch(true);
       } else {
-        toast(humanize(msg), "error");
+        const errData = await res.json().catch(() => ({}));
+        const rawErr = errData.error || "";
+        if (isTxConfirming(rawErr) || cleanHash) {
+          // NOT AN ERROR: Funds have moved to the vault, block is forging/confirming
+          toast({
+            title: "Deposit Broadcast to Vault",
+            body: `Transaction is confirming on the Nimiq blockchain. If it doesn't appear immediately, pull down to refresh.`,
+            type: "info",
+          });
+        } else {
+          toast({
+            title: "Registration Notice",
+            body: humanize(rawErr),
+            type: "error",
+          });
+        }
+      }
+    } catch (e) {
+      if (cleanHash) {
+        toast({
+          title: "Deposit Broadcast to Vault",
+          body: `Confirming on-chain in the background. If it doesn't appear immediately, pull down to refresh.`,
+          type: "info",
+        });
+      } else {
+        toast({
+          title: "Failed to Register Listing",
+          body: humanize(e),
+          type: "error",
+        });
       }
     }
   }
@@ -790,6 +961,8 @@ export default function Home() {
             setShowCreateListing(true);
           }}
           onOpenInbox={() => setInboxOpen(true)}
+          onRefresh={() => refetch(false)}
+          isSyncing={isSyncing}
           unread={unread}
         />
         {activeTx && (

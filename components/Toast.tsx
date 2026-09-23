@@ -15,7 +15,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
 export const useToast = () => {
   const push = useFeedbackToast();
-  const toast = (message: string, type: ToastType = "info") =>
-    push({ type, title: message });
+  const toast = (
+    messageOrOpt: string | { title: string; body?: string; type?: ToastType },
+    type: ToastType = "info"
+  ) => {
+    if (typeof messageOrOpt === "string") {
+      push({ type, title: messageOrOpt });
+    } else {
+      push({
+        type: messageOrOpt.type || type,
+        title: messageOrOpt.title,
+        body: messageOrOpt.body,
+      });
+    }
+  };
   return { toast, push };
 };

@@ -1,5 +1,5 @@
 "use client";
-import { Radio, Shield, Fingerprint, Bell, Plus } from "lucide-react";
+import { Radio, Shield, Fingerprint, Bell, Plus, RotateCw } from "lucide-react";
 import { Seal } from "./Paper";
 
 export type Tab = "radar" | "active" | "passport";
@@ -15,12 +15,16 @@ export function AppHeader({
   connected,
   onCreate,
   onOpenInbox,
+  onRefresh,
+  isSyncing = false,
   unread = 0,
 }: {
   trustScore: number;
   connected: boolean;
   onCreate: () => void;
   onOpenInbox: () => void;
+  onRefresh?: () => void;
+  isSyncing?: boolean;
   unread?: number;
 }) {
   const tier = trustTier(trustScore);
@@ -45,7 +49,19 @@ export function AppHeader({
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5 sm:gap-2">
+        {onRefresh && (
+          <button
+            onClick={onRefresh}
+            aria-label="Sync ledger"
+            title="Sync with blockchain ledger"
+            disabled={isSyncing}
+            className="ghost relative rounded-full p-2 text-[var(--ink3)] hover:text-[var(--gold)] transition-colors"
+          >
+            <RotateCw size={14} className={isSyncing ? "animate-spin text-[var(--gold)]" : ""} />
+          </button>
+        )}
+
         <button
           onClick={onOpenInbox}
           aria-label="Inbox"
